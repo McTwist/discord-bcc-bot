@@ -1,6 +1,7 @@
-import { Client } from "discord.js";
+import { Client, Collection, User } from "discord.js";
 
 import CommandArguments from "./arguments";
+import { stringify } from "node:querystring";
 
 // TODO: Fix this mess, and make it smarter
 
@@ -38,9 +39,9 @@ export function createStaffwatch(client: Client, staffChannel: string, staffWatc
             return;
         }
         const messageSearch = parts[0];
-        const emote = parts[1];
+        const emotes = parts.splice(1);
 
-        const safeEmote = extractEmote(emote);
+        const safeEmotes = emotes.map(extractEmote);
 
         const channels = client.channels.cache;
         await channel.sendTyping();
@@ -52,22 +53,38 @@ export function createStaffwatch(client: Client, staffChannel: string, staffWatc
             await Promise.all(
                 filterNull(messages)
                 .map(async wantedMessage => {
-                    const wantedReaction = wantedMessage.reactions.resolve(safeEmote);
-                    if (!wantedReaction) {
-                        channel.send(`Could not find reaction ${emote}`);
-                        return;
-                    }
-                    if (wantedReaction.count === 0) {
-                        channel.send(`No reactions on ${emote}`);
-                        return;
-                    }
                     const members = wantedMessage.guild?.members;
                     if (!members) {
                         channel.send("Message not part of guild");
                         return;
                     }
+                    const wantedReactions = safeEmotes.map(safeEmote => wantedMessage.reactions.resolve(safeEmote));
+                    wantedReactions.forEach((wantedReaction, index) => {
+                        if (!wantedReaction) {
+                            channel.send(`Could not find reaction ${emotes[index]}`);
+                            return;
+                        }
+                    });
+                    const foundReactions = filterNull(filterNull(wantedReactions)
+                        .map((foundReaction, index) => {
+                            if (foundReaction.count === 0) {
+                                channel.send(`No reactions on ${emotes[index]}`);
+                                return null;
+                            }
+                            return foundReaction;
+                        }));
+                    if (foundReactions.length === 0) {
+                        channel.send(`No reactions on emote${emotes.length > 1 ? 's' : ''}`);
+                        return;
+                    }
                     const eout: string[] = [];
-                    const users = await wantedReaction.users.fetch();
+                    const splitUsers = await Promise.all(foundReactions.map(foundReaction => foundReaction.users.fetch()));
+                    const users = splitUsers.reduce((p, u) => 
+                        u.merge(p,
+                            x => ({ keep: true, value: x }),
+                            y => ({ keep: true, value: y }),
+                            (x, _) => ({ keep: true, value: x }),),
+                        new Collection<string, User>())
                     const guildMembers = await members.fetch({user: [...users.values()]});
                     const out = filterNull(guildMembers.map(guildMember => {
                         const roles = guildMember.roles.cache;
